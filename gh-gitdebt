@@ -4,7 +4,7 @@ set -euo pipefail
 
 API=https://api.gitdebt.com
 SITE=https://gitdebt.com
-VERSION=1.1.0
+VERSION=1.2.0
 
 usage() {
   cat <<EOF
@@ -23,6 +23,8 @@ The data comes from $SITE. It needs no key and gets no GitHub token.
 FLAGS
   --json      print the star series and the health data as JSON
   --from DAY  start the JSON star series at this day, for example 2026-12-01
+  --interval week|month|year
+              one JSON row for each period, not for each day
   --help      print this text
   --version   print the version
 
@@ -45,8 +47,8 @@ No key, sign-in or prompt. Public GitHub repositories only.
 
 1. Read a repository: gh gitdebt OWNER/REPO
    It prints the stars, the commits of the last 90 days, the contributors and the last commit day.
-   For JSON, use 'gh gitdebt OWNER/REPO --json --from YYYY-MM-DD'. Without --from, the JSON has
-   each day since the first star, which can be 300 KB.
+   For JSON, use 'gh gitdebt OWNER/REPO --json --interval month'. '--from YYYY-MM-DD' starts it at
+   a day. Without these flags, the JSON has each day since the first star, which can be 300 KB.
 2. Exit code 3 means that gitdebt reads the repository for the first time. Run the same command
    again after a minute.
 3. Add a star chart to a README: put the output of 'gh gitdebt readme OWNER/REPO' in the file.
@@ -179,7 +181,7 @@ data() {
 json() {
   local series health
   ready "$1"
-  series=$(data "$1" "stars.json${FROM:+?from=$FROM}")
+  series=$(data "$1" "stars.json?interval=$INTERVAL${FROM:+&from=$FROM}")
   health=$(data "$1" health.json)
   printf '{"repo":"%s","stars":%s,"health":%s}\n' "$1" "$series" "$health"
 }
@@ -288,6 +290,7 @@ command -v curl >/dev/null || die "install curl first."
 
 JSON=no
 FROM=
+INTERVAL=day
 args=()
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -300,6 +303,15 @@ while [ "$#" -gt 0 ]; do
         FROM=${1#--from=}
       fi
       [[ $FROM =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--from needs a day, for example --from 2026-12-01" 2
+      ;;
+    --interval | --interval=*)
+      if [ "$1" = --interval ]; then
+        shift
+        INTERVAL=${1:-}
+      else
+        INTERVAL=${1#--interval=}
+      fi
+      [[ $INTERVAL =~ ^(day|week|month|year)$ ]] || die "--interval needs day, week, month or year" 2
       ;;
     -h | --help) usage && exit 0 ;;
     --version) echo "$VERSION" && exit 0 ;;

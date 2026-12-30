@@ -38,7 +38,7 @@ It needs `bash`, `curl` and `awk`. On Windows, Git for Windows has them.
 | Command | |
 | --- | --- |
 | `gh gitdebt [OWNER/REPO]` | Star history and repository health |
-| `gh gitdebt OWNER/REPO --json` | The daily star series and the health data as JSON. `--from 2026-12-01` starts the series at a day |
+| `gh gitdebt OWNER/REPO --json` | The daily star series and the health data as JSON. `--interval month` gives one row for each month, and `--from 2026-12-01` starts the series at a day |
 | `gh gitdebt web [OWNER/REPO]` | Open the full report in the browser |
 | `gh gitdebt readme [OWNER/REPO]` | Print the README block of the star chart, for light and dark themes |
 | `gh gitdebt fix` | Repair the README images that no longer load, in this checkout |
