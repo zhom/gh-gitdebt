@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# Star history and repository health in the terminal, from the public gitdebt API.
+set -euo pipefail
+
+API=https://api.gitdebt.com
+SITE=https://gitdebt.com
+VERSION=1.0.0
+
+usage() {
+  cat <<EOF
+Star history and repository health of a public GitHub repository.
+
+USAGE
+  gh gitdebt [OWNER/REPO]         star history and health
+  gh gitdebt web [OWNER/REPO]     open the full report in the browser
+  gh gitdebt readme [OWNER/REPO]  print the README block of the star chart
+  gh gitdebt fix                  repair the broken images in this checkout's README
+  gh gitdebt instructions         guidance for coding agents
+
+Without OWNER/REPO, the commands use the repository of the current directory.
+The data comes from $SITE. It needs no key and gets no GitHub token.
+
+FLAGS
+  --json      print the star series and the health data as JSON
+  --help      print this text
+  --version   print the version
+
+EXIT CODES
+  0  done
+  1  failed, the message says what to do
+  2  wrong command or flag
+  3  gitdebt still reads the repository, run the command again later
+
+FOR AGENTS
+  Run 'gh gitdebt instructions'. No command asks a question.
+EOF
+}
+
+instructions() {
+  cat <<EOF
+# gh gitdebt, for coding agents
+
+No key, sign-in or prompt. Public GitHub repositories only.
+
+1. Read a repository: gh gitdebt OWNER/REPO --json
+   "stars" has the star series by day. "health" has the commits of the last 90 days, the
+   contributors and the last commit day.
+2. Exit code 3 means that gitdebt reads the repository for the first time. Run the same command
+   again after a minute.
+3. Add a star chart to a README: put the output of 'gh gitdebt readme OWNER/REPO' in the file.
+   Do not change its URLs. They follow the light or dark theme of the reader.
+4. Repair broken README images: 'gh gitdebt fix' in a checkout. It changes the README file and
+   does not commit.
+
+When you describe a repository, give the figures and their dates. A figure that is not in the
+output is unknown, not zero.
+
+The same data without this command:
+  $API/api/repos/OWNER/REPO/report.md   Markdown report
+  $API/api/repos/OWNER/REPO/stars.json  star series
+  $API/api/repos/OWNER/REPO/health.json health data
+  $SITE/llms.txt                        every surface
+EOF
+}
+
+# die MESSAGE [EXIT CODE]
+die() {
+  printf 'gh gitdebt: %s\n' "$1" >&2
+  exit "${2:-1}"
+}
+
+fetch() {
+  # --retry waits as long as a 429 or 503 answer asks.
+  curl -sSL --compressed --max-time 60 --retry 4 -A "gh-gitdebt/$VERSION" -w '\n%{http_code}' "$1" 2>/dev/null ||
+    die "cannot reach $API. Check the connection and try again."
+}
+
+# target [OWNER/REPO]: the repository to show, as OWNER/REPO.
+target() {
+  local slug=${1:-}
+  if [ -z "$slug" ]; then
+    slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) ||
+      die "no GitHub repository here. Give one: gh gitdebt OWNER/REPO"
+  fi
+  slug=${slug#https://github.com/}
+  slug=${slug%/}
+  slug=${slug%.git}
+  [[ $slug =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "'$slug' is not OWNER/REPO. Example: gh gitdebt cli/cli" 2
+  printf '%s' "$slug"
+}
+
+# number JSON KEY: a top-level number of a flat JSON object.
+number() {
+  sed -nE "s/.*\"$2\":(-?[0-9]+).*/\1/p" <<<"$1" | head -1
+}
+
+# text JSON KEY: a top-level string of a flat JSON object.
+text() {
+  sed -nE "s/.*\"$2\":\"([^\"]*)\".*/\1/p" <<<"$1" | head -1
+}
+
+grouped() {
+  awk -v n="$1" 'BEGIN { s = n ""; while (match(s, /[0-9][0-9][0-9][0-9]($|,)/)) s = substr(s, 1, RSTART) "," substr(s, RSTART + 1); print s }'
+}
+
+# chart WIDTH: draws the date,total,delta rows on standard input.
+chart() {
+  awk -F, -v width="$1" -v height=10 -v red="$RED" -v dim="$DIM" -v off="$OFF" '
+    function day(date,   p, y, m) {
+      split(date, p, "-"); y = p[1]; m = p[2]
+      if (m <= 2) { y--; m += 12 }
+      return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + p[3]
+    }
+    function short(n) {
+      if (n >= 1000000) return sprintf("%.1fM", n / 1000000)
+      if (n >= 10000) return sprintf("%.0fk", n / 1000)
+      if (n >= 1000) return sprintf("%.1fk", n / 1000)
+      return n ""
+    }
+    NR > 1 && $1 != "" { n++; at[n] = day($1); total[n] = $2; if (n == 1) first = $1; last = $1 }
+    END {
+      if (!n) exit
+      span = at[n] - at[1]; if (span < 1) span = 1
+      split("▁ ▂ ▃ ▄ ▅ ▆ ▇ █", block, " ")
+      j = 1
+      for (x = 1; x <= width; x++) {
+        until = at[1] + span * x / width
+        while (j < n && at[j + 1] <= until) j++
+        level[x] = int(total[j] / total[n] * height * 8 + 0.5)
+        if (level[x] < 1) level[x] = 1
+      }
+      for (row = height; row >= 1; row--) {
+        label = (row == height) ? short(total[n]) : (row == 1 ? "0" : "")
+        line = sprintf("%s%7s%s ", dim, label, off) red
+        for (x = 1; x <= width; x++) {
+          part = level[x] - (row - 1) * 8
+          line = line (part >= 8 ? block[8] : (part <= 0 ? " " : block[part]))
+        }
+        print line off
+      }
+      gap = width - length(first) - length(last)
+      printf "%s        %s%" (gap > 0 ? gap : 1) "s%s%s\n", dim, first, "", last, off
+    }'
+}
+
+# ready SLUG: waits until gitdebt has read the repository. The report queues one it does not know.
+ready() {
+  local code waited=0
+  while :; do
+    code=$(fetch "$API/api/repos/$1/report.md")
+    code=${code##*$'\n'}
+    [ "$code" = 202 ] && [ "$waited" -lt 90 ] || break
+    [ "$waited" -eq 0 ] && printf 'gitdebt reads %s for the first time ...\n' "$1" >&2
+    sleep 5
+    waited=$((waited + 5))
+  done
+  case $code in
+    200) ;;
+    202) die "gitdebt still reads $1. Run the command again in a minute, or watch $SITE/$1" 3 ;;
+    404) die "GitHub has no public repository $1. Check the owner and the name." ;;
+    429) die "too many requests. Wait a minute, then run the command again." ;;
+    *) die "gitdebt answered $code for $1. Run the command again later." ;;
+  esac
+}
+
+# data SLUG FILE: one data file of a repository that is ready.
+data() {
+  local answer code
+  answer=$(fetch "$API/api/repos/$1/$2")
+  code=${answer##*$'\n'}
+  [ "$code" = 200 ] || die "gitdebt answered $code for $2 of $1. Run the command again later."
+  printf '%s' "${answer%$'\n'*}"
+}
+
+json() {
+  local series health
+  ready "$1"
+  series=$(data "$1" stars.json)
+  health=$(data "$1" health.json)
+  printf '{"repo":"%s","stars":%s,"health":%s}\n' "$1" "$series" "$health"
+}
+
+show() {
+  local slug=$1 body health columns width
+  ready "$slug"
+  body=$(data "$slug" stars.csv)
+  health=$(data "$slug" health.json)
+
+  columns=${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}
+  width=$((columns - 10))
+  [ "$width" -gt 72 ] && width=72
+  [ "$width" -lt 20 ] && width=20
+
+  printf '%s%s%s\n\n' "$BOLD" "$slug" "$OFF"
+  if [ "$(wc -l <<<"$body")" -gt 1 ]; then
+    chart "$width" <<<"$body"
+  elif [ "$(number "$health" stars)" -gt 0 ] 2>/dev/null; then
+    printf '  The star chart is not ready. Run the command again in a few minutes.\n'
+  else
+    printf '  No stars yet.\n'
+  fi
+  printf '\n'
+
+  facts "$health"
+  printf '  %s%s/%s%s\n' "$DIM" "$SITE" "$slug" "$OFF"
+}
+
+fact() {
+  printf '  %s%-14s%s %s\n' "$DIM" "$1" "$OFF" "$2"
+}
+
+facts() {
+  local json=$1 commits previous days people
+  fact Stars "$(grouped "$(number "$json" stars)")"
+  commits=$(number "$json" commits_window)
+  previous=$(number "$json" commits_previous_window)
+  days=$(number "$json" window_days)
+  if [ "${commits:-0}" -gt 0 ]; then
+    # A slower window is left out: each fact here is one that a maintainer can link.
+    if [ "$commits" -ge "${previous:-0}" ] && [ "${previous:-0}" -gt 0 ]; then
+      fact Commits "$(grouped "$commits") in the last $days days, $(grouped "$previous") in the $days before"
+    else
+      fact Commits "$(grouped "$commits") in the last $days days"
+    fi
+    fact "Last commit" "$(text "$json" last_commit_day)"
+  else
+    fact Commits "$(grouped "$(number "$json" total_commits)")"
+  fi
+  people=$(number "$json" contributors)
+  [ "${people:-0}" -gt 1 ] && fact Contributors "$(grouped "$people")"
+  return 0
+}
+
+readme() {
+  local link="$SITE/$1?ref=readme" image="$API/api/repos/$1/chart.svg"
+  cat <<EOF
+<a href="$link">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="$image?theme=light&ground=1" />
+    <source media="(prefers-color-scheme: dark)" srcset="$image?theme=dark&animate=1" />
+    <img alt="$1 star history" src="$image?theme=light&animate=1" />
+  </picture>
+</a>
+EOF
+}
+
+web() {
+  local url="$SITE/$1"
+  if [ "$(uname)" = Darwin ]; then
+    open "$url"
+  elif command -v xdg-open >/dev/null; then
+    xdg-open "$url" >/dev/null 2>&1
+  elif command -v cmd.exe >/dev/null; then
+    cmd.exe /c start "" "$url"
+  else
+    printf '%s\n' "$url"
+  fi
+}
+
+fix() {
+  local slug root answer patch
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this in a checkout of the repository."
+  slug=$(target "")
+  printf 'Checking the README images of %s ...\n' "$slug" >&2
+  answer=$(fetch "$API/api/readme/$slug/fix.patch")
+  [ "${answer##*$'\n'}" = 200 ] || die "gitdebt cannot read the README of $slug. It must be public and on GitHub."
+  patch=${answer%$'\n'*}
+  if [ -z "${patch//[[:space:]]/}" ]; then
+    printf 'No broken image that gitdebt can replace.\n'
+    return
+  fi
+  printf '%s\n' "$patch" | git -C "$root" apply ||
+    die "the README here is different from the one on GitHub. Pull first, then try again."
+  git -C "$root" --no-pager diff --stat
+}
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  RED=$'\033[31m' DIM=$'\033[2m' BOLD=$'\033[1m' OFF=$'\033[0m'
+else
+  RED='' DIM='' BOLD='' OFF=''
+fi
+
+command -v curl >/dev/null || die "install curl first."
+
+JSON=no
+args=()
+for arg in "$@"; do
+  case $arg in
+    --json) JSON=yes ;;
+    -h | --help) usage && exit 0 ;;
+    --version) echo "$VERSION" && exit 0 ;;
+    -*) die "there is no flag $arg. Run: gh gitdebt --help" 2 ;;
+    *) args+=("$arg") ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
+[ "$#" -le 2 ] || die "too many arguments. Run: gh gitdebt --help" 2
+
+case ${1:-} in
+  help) usage ;;
+  instructions) instructions ;;
+  web) slug=$(target "${2:-}") && web "$slug" ;;
+  readme) slug=$(target "${2:-}") && readme "$slug" ;;
+  fix) fix ;;
+  *)
+    [ "$#" -le 1 ] || die "there is no command $1. Run: gh gitdebt --help" 2
+    slug=$(target "${1:-}")
+    if [ "$JSON" = yes ]; then json "$slug"; else show "$slug"; fi
+    ;;
+esac
