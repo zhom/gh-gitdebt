@@ -4,7 +4,7 @@ set -euo pipefail
 
 API=https://api.gitdebt.com
 SITE=https://gitdebt.com
-VERSION=1.0.0
+VERSION=1.0.1
 
 usage() {
   cat <<EOF
@@ -59,7 +59,9 @@ The same data without this command:
   $API/api/repos/OWNER/REPO/report.md   Markdown report
   $API/api/repos/OWNER/REPO/stars.json  star series
   $API/api/repos/OWNER/REPO/health.json health data
-  $SITE/llms.txt                        every surface
+  $API/mcp                              MCP server, no key
+  $SITE/docs.md                         documentation
+  $SITE/llms.txt                        every page
 EOF
 }
 
