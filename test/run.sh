@@ -11,6 +11,7 @@ url=${!#}
 case $url in
   */small/repo/report.md) printf 'report\n200' ;;
   */small/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n2024-06-01,600,590\n2025-01-01,1234,634\n\n200' ;;
+  */small/repo/stars.json\?from=2024-06-01) printf '{"complete":true,"from":"2024-06-01"}\n200' ;;
   */small/repo/stars.json) printf '{"complete":true,"series":[]}\n200' ;;
   */small/repo/health.json) printf '{"commits_previous_window":90,"commits_window":40,"contributors":3,"last_commit_day":"2025-01-02","stars":1234,"total_commits":900,"window_days":90}\n200' ;;
   */no/repo/report.md) printf 'gone\n404' ;;
@@ -40,6 +41,8 @@ check "chart draws the last day" 0 '2024-01-01 +2025-01-01' small/repo
 check "a slower window is not compared" 0 'Commits +40 in the last 90 days$' small/repo
 check "URL form" 0 '^small/repo$' https://github.com/small/repo.git
 check "json" 0 '^\{"repo":"small/repo","stars":\{.*\},"health":\{.*\}\}$' small/repo --json
+check "json from a day" 0 '"from":"2024-06-01"' small/repo --json --from 2024-06-01
+check "from needs a day" 2 'needs a day' small/repo --json --from
 check "not public" 1 'no public repository no/repo' no/repo
 check "rate limit" 1 'too many requests' busy/repo
 check "bad name" 2 'is not OWNER/REPO' 'a b/c'
