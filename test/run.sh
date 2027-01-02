@@ -16,6 +16,8 @@ case $url in
   */late/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n2024-06-01,2600,2590\n200' ;;
   */late/repo/stars.json*) printf '{"complete":true}\n200' ;;
   */late/repo/health.json) printf '{"ready":false,"retry_after":24}\n202' ;;
+  */queued/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n200' ;;
+  */queued/repo/health.json) printf '{"ready":false,"retry_after":600}\n202' ;;
   */soon/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n200' ;;
   */soon/repo/health.json)
     if [ -e "$0.asked" ]; then
@@ -65,6 +67,14 @@ if [ "$(cat "$stub/sleep.log")" = "sleep 2" ]; then
 else
   echo "FAIL waits as long as the API asks"
   fails=$((fails + 1))
+fi
+: > "$stub/sleep.log"
+check "stars of a repository in a long queue" 0 'Stars +10$' queued/repo
+if [ -s "$stub/sleep.log" ]; then
+  echo "FAIL does not wait for an answer that comes too late"
+  fails=$((fails + 1))
+else
+  echo "ok   does not wait for an answer that comes too late"
 fi
 check "stars without a finished analysis" 0 'Stars +2,600' late/repo
 check "json without a finished analysis" 0 '"health":null' late/repo --json
