@@ -9,17 +9,32 @@ cat > "$stub/curl" <<'STUB'
 #!/usr/bin/env bash
 url=${!#}
 case $url in
-  */small/repo/report.md) printf 'report\n200' ;;
   */small/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n2024-06-01,600,590\n2025-01-01,1234,634\n\n200' ;;
   */small/repo/stars.json\?interval=month\&from=2024-06-01) printf '{"complete":true,"from":"2024-06-01"}\n200' ;;
   */small/repo/stars.json\?interval=day) printf '{"complete":true,"series":[]}\n200' ;;
   */small/repo/health.json) printf '{"commits_previous_window":90,"commits_window":40,"contributors":3,"last_commit_day":"2025-01-02","stars":1234,"total_commits":900,"window_days":90}\n200' ;;
-  */no/repo/report.md) printf 'gone\n404' ;;
-  */busy/repo/report.md) printf 'slow\n429' ;;
+  */late/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n2024-06-01,2600,2590\n200' ;;
+  */late/repo/stars.json*) printf '{"complete":true}\n200' ;;
+  */late/repo/health.json) printf '{"ready":false,"retry_after":24}\n202' ;;
+  */soon/repo/stars.csv) printf 'date,total,delta\n2024-01-01,10,10\n200' ;;
+  */soon/repo/health.json)
+    if [ -e "$0.asked" ]; then
+      printf '{"commits_window":7,"stars":10,"total_commits":9,"window_days":90}\n200'
+    else
+      touch "$0.asked"
+      printf '{"ready":false,"retry_after":2}\n202'
+    fi ;;
+  */unread/repo/*) printf '{"ready":false,"complete":false,"retry_after":30}\n202' ;;
+  */no/repo/*) printf 'gone\n404' ;;
+  */busy/repo/*) printf 'slow\n429' ;;
   *) printf 'unexpected %s\n500' "$url" ;;
 esac
 STUB
-chmod +x "$stub/curl"
+cat > "$stub/sleep" <<'STUB'
+#!/bin/sh
+echo "sleep $1" >> "$0.log"
+STUB
+chmod +x "$stub/curl" "$stub/sleep"
 export PATH="$stub:$PATH"
 
 fails=0
@@ -44,6 +59,16 @@ check "json" 0 '^\{"repo":"small/repo","stars":\{.*\},"health":\{.*\}\}$' small/
 check "json from a day" 0 '"from":"2024-06-01"' small/repo --json --interval month --from 2024-06-01
 check "from needs a day" 2 'needs a day' small/repo --json --from
 check "interval has four values" 2 'needs day, week' small/repo --json --interval hour
+check "waits for the analysis" 0 'Commits +7 in the last 90 days' soon/repo
+if [ "$(cat "$stub/sleep.log")" = "sleep 2" ]; then
+  echo "ok   waits as long as the API asks"
+else
+  echo "FAIL waits as long as the API asks"
+  fails=$((fails + 1))
+fi
+check "stars without a finished analysis" 0 'Stars +2,600' late/repo
+check "json without a finished analysis" 0 '"health":null' late/repo --json
+check "no stars yet" 3 'did not give the stars of unread/repo yet' unread/repo
 check "not public" 1 'no public repository no/repo' no/repo
 check "rate limit" 1 'too many requests' busy/repo
 check "bad name" 2 'is not OWNER/REPO' 'a b/c'

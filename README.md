@@ -48,7 +48,7 @@ Without `OWNER/REPO`, a command uses the repository of the current directory.
 
 `fix` asks gitdebt which images in the README on GitHub do not load, and changes the address of each one that gitdebt can draw. It does not commit.
 
-The first time somebody asks for a repository, gitdebt reads it. That takes about a minute, and the command waits for up to 90 seconds.
+The first time somebody asks for a repository, gitdebt reads its stars from GitHub and analyzes its commits. Most take a few seconds, and the command waits for up to 90. After that it shows the stars without the commit figures.
 
 ## Data
 

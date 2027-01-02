@@ -4,7 +4,7 @@ set -euo pipefail
 
 API=https://api.gitdebt.com
 SITE=https://gitdebt.com
-VERSION=1.2.0
+VERSION=1.3.0
 
 usage() {
   cat <<EOF
@@ -32,7 +32,7 @@ EXIT CODES
   0  done
   1  failed, the message says what to do
   2  wrong command or flag
-  3  gitdebt still reads the repository, run the command again later
+  3  GitHub did not give the star history yet, run the command again later
 
 FOR AGENTS
   Run 'gh gitdebt instructions'. No command asks a question.
@@ -49,8 +49,10 @@ No key, sign-in or prompt. Public GitHub repositories only.
    It prints the stars, the commits of the last 90 days, the contributors and the last commit day.
    For JSON, use 'gh gitdebt OWNER/REPO --json --interval month'. '--from YYYY-MM-DD' starts it at
    a day. Without these flags, the JSON has each day since the first star, which can be 300 KB.
-2. Exit code 3 means that gitdebt reads the repository for the first time. Run the same command
-   again after a minute.
+2. The first run for a repository reads its stars from GitHub and analyzes its commits. Most take a
+   few seconds, and the command waits for up to 90. Then the output has the stars without the commit
+   figures ("health":null in the JSON). Exit code 3 means that the stars did not come. In both
+   cases, run the same command again after a minute.
 3. Add a star chart to a README: put the output of 'gh gitdebt readme OWNER/REPO' in the file.
    Do not change its URLs. They follow the light or dark theme of the reader.
 4. Repair broken README images: 'gh gitdebt fix' in a checkout. It changes the README file and
@@ -149,48 +151,56 @@ chart() {
     }'
 }
 
-# ready SLUG: waits until gitdebt has read the repository. The report queues one it does not know.
-ready() {
-  local code waited=0
+# data SLUG FILE: one data file. While gitdebt still works on it (202), waits as long as it asks.
+data() {
+  local answer code pause waited=0
   while :; do
-    code=$(fetch "$API/api/repos/$1/report.md")
-    code=${code##*$'\n'}
+    answer=$(fetch "$API/api/repos/$1/$2") || exit
+    code=${answer##*$'\n'}
     [ "$code" = 202 ] && [ "$waited" -lt 90 ] || break
     [ "$waited" -eq 0 ] && printf 'gitdebt reads %s for the first time ...\n' "$1" >&2
-    sleep 5
-    waited=$((waited + 5))
+    pause=$(number "$answer" retry_after)
+    [ "${pause:-0}" -ge 1 ] && [ "$pause" -le 30 ] || pause=5
+    sleep "$pause"
+    waited=$((waited + pause))
   done
   case $code in
-    200) ;;
-    202) die "gitdebt still reads $1. Run the command again in a minute, or watch $SITE/$1" 3 ;;
-    404) die "GitHub has no public repository $1. Check the owner and the name." ;;
+    200) printf '%s' "${answer%$'\n'*}" ;;
+    202) return 3 ;;
+    404)
+      # The stars came before this, so the repository exists and only its analysis failed.
+      [ "$2" = health.json ] && return 4
+      die "GitHub has no public repository $1. Check the owner and the name."
+      ;;
     429) die "too many requests. Wait a minute, then run the command again." ;;
     *) die "gitdebt answered $code for $1. Run the command again later." ;;
   esac
 }
 
-# data SLUG FILE: one data file of a repository that is ready.
-data() {
-  local answer code
-  answer=$(fetch "$API/api/repos/$1/$2")
-  code=${answer##*$'\n'}
-  [ "$code" = 200 ] || die "gitdebt answered $code for $2 of $1. Run the command again later."
-  printf '%s' "${answer%$'\n'*}"
+# stars SLUG FILE: the star history, without which there is nothing to show.
+stars() {
+  local code=0
+  data "$1" "$2" || code=$?
+  [ "$code" -eq 3 ] && die "GitHub did not give the stars of $1 yet. Run the command again in a minute, or watch $SITE/$1" 3
+  return "$code"
+}
+
+# health SLUG: the health data, or nothing when the analysis needs longer or cannot be done.
+health() {
+  data "$1" health.json || true
 }
 
 json() {
-  local series health
-  ready "$1"
-  series=$(data "$1" "stars.json?interval=$INTERVAL${FROM:+&from=$FROM}")
-  health=$(data "$1" health.json)
-  printf '{"repo":"%s","stars":%s,"health":%s}\n' "$1" "$series" "$health"
+  local series facts
+  series=$(stars "$1" "stars.json?interval=$INTERVAL${FROM:+&from=$FROM}")
+  facts=$(health "$1")
+  printf '{"repo":"%s","stars":%s,"health":%s}\n' "$1" "$series" "${facts:-null}"
 }
 
 show() {
   local slug=$1 body health columns width
-  ready "$slug"
-  body=$(data "$slug" stars.csv)
-  health=$(data "$slug" health.json)
+  body=$(stars "$slug" stars.csv)
+  health=$(health "$slug")
 
   columns=${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}
   width=$((columns - 10))
@@ -200,14 +210,17 @@ show() {
   printf '%s%s%s\n\n' "$BOLD" "$slug" "$OFF"
   if [ "$(wc -l <<<"$body")" -gt 1 ]; then
     chart "$width" <<<"$body"
-  elif [ "$(number "$health" stars)" -gt 0 ] 2>/dev/null; then
-    printf '  The star chart is not ready. Run the command again in a few minutes.\n'
   else
     printf '  No stars yet.\n'
   fi
   printf '\n'
 
-  facts "$health"
+  if [ -n "$health" ]; then
+    facts "$health"
+  else
+    fact Stars "$(grouped "$(tail -1 <<<"$body" | cut -d, -f2)")"
+    printf '  The commit figures are not ready. Run the command again in a minute.\n'
+  fi
   printf '  %s%s/%s%s\n' "$DIM" "$SITE" "$slug" "$OFF"
 }
 
